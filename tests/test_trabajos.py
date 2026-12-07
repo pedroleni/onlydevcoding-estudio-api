@@ -1946,6 +1946,26 @@ def test_sin_pisar_sin_enlaces_duros_no_pisa_un_destino_existente(
     assert not temporal.exists()
 
 
+def test_sin_pisar_sin_enlaces_duros_no_sigue_un_destino_que_es_un_enlace(
+    tmp_path, monkeypatch
+):
+    ruta_bd = tmp_path / "estudio.sqlite3"
+    _sin_enlaces_duros(monkeypatch)
+    plan, temporal, destino = _plan_sin_pisar(tmp_path)
+    fuera = tmp_path / "fuera"
+    fuera.mkdir()
+    apuntado = fuera / "ajeno.mp4"
+    destino.symlink_to(apuntado)
+
+    trabajo = lanzar(ruta_bd, None, None, plan)
+    esperar(trabajo.id, 5)
+
+    assert _leer(ruta_bd, trabajo.id).estado == "error"
+    assert destino.is_symlink()
+    assert not apuntado.exists()
+    assert not temporal.exists()
+
+
 def test_sin_pisar_sin_enlaces_duros_si_falla_mover_no_deja_reserva(
     tmp_path, monkeypatch
 ):
