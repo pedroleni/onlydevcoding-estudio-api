@@ -1,3 +1,4 @@
+import errno
 import json
 import logging
 import os
@@ -1890,6 +1891,96 @@ def test_sin_pisar_enlaza_sin_seguir_enlaces(tmp_path, monkeypatch):
     assert _leer(ruta_bd, trabajo.id).estado == "hecho"
     assert destino.read_bytes() == b"nuevo"
     assert llamadas == [{"follow_symlinks": False}]
+
+
+# --- Discos sin enlaces duros (exFAT: los cursos viven en un disco externo) ---
+
+
+def _sin_enlaces_duros(monkeypatch, numero=errno.ENOTSUP):
+    def enlazar_no_admitido(origen, final, **_kwargs):
+        raise OSError(numero, os.strerror(numero), str(origen), None, str(final))
+
+    monkeypatch.setattr(modulo_trabajos.os, "link", enlazar_no_admitido)
+
+
+def _plan_sin_pisar(tmp_path):
+    temporal = tmp_path / ".previa-v1.generando.mp4"
+    destino = tmp_path / "previa-v1.mp4"
+    plan = _plan_instalacion(
+        tmp_path, "sin_pisar", [_ESCRIBIR_TEMPORAL, str(temporal)], temporal, destino
+    )
+    return plan, temporal, destino
+
+
+@pytest.mark.parametrize("numero", [errno.ENOTSUP, errno.EOPNOTSUPP, errno.EPERM])
+def test_sin_pisar_sin_enlaces_duros_instala_moviendo(tmp_path, monkeypatch, numero):
+    ruta_bd = tmp_path / "estudio.sqlite3"
+    _sin_enlaces_duros(monkeypatch, numero)
+    plan, temporal, destino = _plan_sin_pisar(tmp_path)
+
+    trabajo = lanzar(ruta_bd, None, None, plan)
+    esperar(trabajo.id, 5)
+
+    assert _leer(ruta_bd, trabajo.id).estado == "hecho"
+    assert destino.read_bytes() == b"nuevo"
+    assert not temporal.exists()
+
+
+def test_sin_pisar_sin_enlaces_duros_no_pisa_un_destino_existente(
+    tmp_path, monkeypatch
+):
+    ruta_bd = tmp_path / "estudio.sqlite3"
+    _sin_enlaces_duros(monkeypatch)
+    plan, temporal, destino = _plan_sin_pisar(tmp_path)
+    destino.write_bytes(b"anterior")
+
+    trabajo = lanzar(ruta_bd, None, None, plan)
+    esperar(trabajo.id, 5)
+
+    terminado = _leer(ruta_bd, trabajo.id)
+    assert terminado.estado == "error"
+    assert terminado.error == (
+        "Ya existe una versión con ese número; vuelve a lanzarlo"
+    )
+    assert destino.read_bytes() == b"anterior"
+    assert not temporal.exists()
+
+
+def test_sin_pisar_sin_enlaces_duros_si_falla_mover_no_deja_reserva(
+    tmp_path, monkeypatch
+):
+    ruta_bd = tmp_path / "estudio.sqlite3"
+    _sin_enlaces_duros(monkeypatch)
+    plan, temporal, destino = _plan_sin_pisar(tmp_path)
+
+    def mover_con_fallo(origen, final):
+        raise OSError(errno.EIO, "fallo de escritura ficticio", str(origen))
+
+    monkeypatch.setattr(modulo_trabajos.os, "replace", mover_con_fallo)
+
+    trabajo = lanzar(ruta_bd, None, None, plan)
+    esperar(trabajo.id, 5)
+
+    terminado = _leer(ruta_bd, trabajo.id)
+    assert terminado.estado == "error"
+    assert terminado.error == "No se pudo guardar el resultado"
+    assert not destino.exists()
+    assert not temporal.exists()
+
+
+def test_sin_pisar_otro_fallo_al_enlazar_no_intenta_mover(tmp_path, monkeypatch):
+    ruta_bd = tmp_path / "estudio.sqlite3"
+    _sin_enlaces_duros(monkeypatch, errno.EIO)
+    plan, temporal, destino = _plan_sin_pisar(tmp_path)
+
+    trabajo = lanzar(ruta_bd, None, None, plan)
+    esperar(trabajo.id, 5)
+
+    terminado = _leer(ruta_bd, trabajo.id)
+    assert terminado.estado == "error"
+    assert terminado.error == "No se pudo guardar el resultado"
+    assert not destino.exists()
+    assert not temporal.exists()
 
 
 def test_codigo_de_salida_con_fallo_al_borrar_temporal_conserva_su_mensaje(
