@@ -1,4 +1,5 @@
 import codecs
+import errno
 import json
 import logging
 import os
@@ -68,6 +69,9 @@ MENSAJES_PREVIA = Mensajes(
 ERROR_INTERRUMPIDO = "El trabajo se ha interrumpido al cerrar la API"
 ERROR_CANCELADO = "Cancelado"
 ERROR_SIN_PISAR = "Ya existe una versión con ese número; vuelve a lanzarlo"
+# Errores con los que un sistema de archivos dice que no admite enlaces duros
+# (exFAT en macOS: ENOTSUP; FAT en Linux: EPERM).
+_ERRNOS_SIN_ENLACES_DUROS = frozenset({errno.ENOTSUP, errno.EOPNOTSUPP, errno.EPERM})
 
 
 @dataclass(frozen=True)
@@ -460,11 +464,42 @@ def _instalar_resultado(plan: PlanTrabajo, trabajo_id: int) -> None:
         os.replace(temporal, destino)
         return
     if plan.instalar == "sin_pisar":
-        os.link(temporal, destino, follow_symlinks=False)
-        _borrar_temporal_sin_fallar(temporal, trabajo_id)
+        _instalar_sin_pisar(temporal, destino, trabajo_id)
         return
 
     instalar_archivando(temporal, destino)
+
+
+def _instalar_sin_pisar(temporal: Path, destino: Path, trabajo_id: int) -> None:
+    """Instala sin pisar un destino que ya exista (``FileExistsError`` si existe).
+
+    Con un enlace duro es atómico. Los discos que no los admiten (exFAT, como el
+    disco externo de los cursos) reservan el nombre y mueven el temporal encima.
+    """
+    try:
+        os.link(temporal, destino, follow_symlinks=False)
+    except OSError as error:
+        if error.errno not in _ERRNOS_SIN_ENLACES_DUROS:
+            raise
+        _reservar_y_mover(temporal, destino)
+        return
+    _borrar_temporal_sin_fallar(temporal, trabajo_id)
+
+
+def _reservar_y_mover(temporal: Path, destino: Path) -> None:
+    """Reserva ``destino`` con ``O_EXCL`` y mueve el temporal sobre la reserva.
+
+    ``O_CREAT | O_EXCL`` falla si el destino existe, también si es un enlace,
+    así que nunca se pisa nada ajeno. Si el movimiento falla, la reserva vacía
+    se quita para no dejar una versión vacía.
+    """
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    os.close(os.open(destino, os.O_WRONLY | os.O_CREAT | os.O_EXCL | nofollow, 0o600))
+    try:
+        os.replace(temporal, destino)
+    except OSError:
+        destino.unlink(missing_ok=True)
+        raise
 
 
 def _temporal_copia(copia: Path) -> Path:
