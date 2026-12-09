@@ -107,6 +107,28 @@ def test_unir_recorta_antes_y_despues_de_la_voz_y_deja_hueco():
     assert max(abs(x) for x in unida) < 20_000
 
 
+def test_unir_no_corta_un_final_dicho_deprisa():
+    # «…y cincuenta y tres» dicho deprisa: sílabas de 140 ms con cortes de 40 ms
+    # entre ellas; ninguna llega sola a los 160 ms de un tramo de voz.
+    frecuencia = 16_000
+    silabas: list[int] = []
+    for numero in range(5):
+        silabas += _tono(0.14, frecuencia) + _ruido(0.04, frecuencia, 20 + numero)
+    final = (
+        _ruido(2, frecuencia, 1)
+        + _tono(1, frecuencia)
+        + _ruido(0.04, frecuencia, 2)
+        + silabas
+        + _ruido(1.5, frecuencia, 3)
+    )
+    unida, _, _ = _leer(unir_partes([_wav(_parte(semilla=1)), _wav(final)]))
+    # Primera: 3,4 s. Hueco: 0,6 s. Segunda: 0,3 s + 1 s de voz + 0,04 s de corte
+    # + 0,86 s de sílabas (cinco de 0,14 s y cuatro cortes de 0,04 s) + 0,4 s.
+    assert len(unida) / frecuencia == pytest.approx(
+        3.4 + 0.6 + 0.3 + 1 + 0.04 + 0.86 + 0.4, abs=0.1
+    )
+
+
 def test_unir_conserva_entera_una_parte_sin_voz():
     silencio = _ruido(3, 16_000, 9)
     unida, frecuencia, _ = _leer(
