@@ -48,7 +48,8 @@ from estudio_api.tomas import (
 from estudio_api.trabajos import Trabajo, leer_trabajo
 
 router = APIRouter(prefix="/api")
-EscenaId = Annotated[str, Path(pattern=r"^E[0-9]{2}$")]
+# ``E07`` o una de sus partes, ``E07-2`` (escenas de voz grabadas por partes).
+EscenaId = Annotated[str, Path(pattern=r"^E[0-9]{2}(-[0-9]{1,2})?$")]
 
 
 class PeticionPrevia(BaseModel):

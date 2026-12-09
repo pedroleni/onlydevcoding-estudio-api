@@ -1,7 +1,11 @@
 """Escenas de voz grabadas por partes: lo que ve el teleprompter y la edición de textos."""
 
 import copy
+import io
 import json
+import math
+import wave
+from array import array
 
 import pytest
 from fastapi.testclient import TestClient
@@ -173,3 +177,122 @@ def test_una_parte_no_tiene_puntos_que_editar(partes):
 
     with pytest.raises(ValueError, match="La parte E01-1 no existe"):
         aplicar_textos(guion, cambios)
+
+
+# ---------- subir partes y unirlas ----------
+
+RUTA_TOMA = "/api/cursos/react/lecciones/4/grabaciones/{escena}"
+CABECERAS_WAV = {"Content-Type": "audio/wav", "X-Estudio-Token": TOKEN}
+
+
+def _wav_voz(frecuencia: int = 16_000, ancho: int = 2) -> bytes:
+    """1 s de silencio, medio segundo de tono y otro medio de silencio."""
+    silencio = [0] * frecuencia
+    tono = [
+        round(8000 * math.sin(2 * math.pi * 220 * i / frecuencia))
+        for i in range(frecuencia // 2)
+    ]
+    muestras = silencio + tono + silencio[: frecuencia // 2]
+    salida = io.BytesIO()
+    with wave.open(salida, "wb") as archivo:
+        archivo.setnchannels(1)
+        archivo.setsampwidth(ancho)
+        archivo.setframerate(frecuencia)
+        if ancho == 2:
+            archivo.writeframes(array("h", muestras).tobytes())
+        else:
+            archivo.writeframes(bytes(len(muestras)))
+    return salida.getvalue()
+
+
+def _subir(cliente, escena, cuerpo=None):
+    return cliente.put(
+        RUTA_TOMA.format(escena=escena),
+        content=cuerpo if cuerpo is not None else _wav_voz(),
+        headers=CABECERAS_WAV,
+    )
+
+
+def _duracion(ruta) -> float:
+    with wave.open(str(ruta)) as archivo:
+        return archivo.getnframes() / archivo.getframerate()
+
+
+def test_subir_una_parte_la_guarda_sin_unir(partes):
+    cliente, grabaciones, _ = partes
+
+    respuesta = _subir(cliente, "E05-1")
+
+    assert respuesta.status_code == 201
+    datos = respuesta.json()
+    assert datos["escena"] == "E05-1"
+    assert datos["ruta"] == f"{CARPETA_PUBLICA}/partes/E05-1de3.wav"
+    assert datos["unida"] is False
+    assert (grabaciones / "partes" / "E05-1de3.wav").read_bytes() == _wav_voz()
+    assert not (grabaciones / "E05.wav").exists()
+
+
+def test_con_todas_las_partes_se_unen_en_la_toma_de_la_escena(partes):
+    cliente, grabaciones, _ = partes
+
+    unidas = [_subir(cliente, f"E05-{numero}").json()["unida"] for numero in (1, 3, 2)]
+
+    assert unidas == [False, False, True]
+    # Primera entera (2 s) + dos huecos de 0,6 s + dos partes recortadas (0,3 + 0,5 + 0,4).
+    assert _duracion(grabaciones / "E05.wav") == pytest.approx(
+        2 + 2 * (0.6 + 1.2), abs=0.1
+    )
+    assert _escena(cliente, "E05")["grabada"] is True
+    assert [
+        ruta.name for ruta in grabaciones.iterdir() if ruta.name.startswith(".")
+    ] == []
+
+
+def test_regrabar_una_parte_vuelve_a_unir_y_guarda_lo_anterior(partes):
+    cliente, grabaciones, _ = partes
+    for numero in (1, 2, 3):
+        _subir(cliente, f"E05-{numero}")
+
+    respuesta = _subir(cliente, "E05-2")
+
+    assert respuesta.json()["unida"] is True
+    anteriores = [ruta.name for ruta in (grabaciones / "tomas").iterdir()]
+    assert len(anteriores) == 1
+    assert anteriores[0].startswith("E05-")
+    partes_anteriores = [
+        ruta.name for ruta in (grabaciones / "partes" / "tomas").iterdir()
+    ]
+    assert len(partes_anteriores) == 1
+    assert partes_anteriores[0].startswith("E05-2de3-")
+
+
+def test_la_toma_entera_se_conserva_hasta_tener_todas_las_partes(partes):
+    cliente, grabaciones, _ = partes
+    (grabaciones / "E05.wav").write_bytes(b"RIFF-entera-WAVE")
+
+    _subir(cliente, "E05-1")
+
+    assert (grabaciones / "E05.wav").read_bytes() == b"RIFF-entera-WAVE"
+
+
+@pytest.mark.parametrize(
+    ("escena", "estado"),
+    [("E05-4", 404), ("E06-1", 404), ("E01-1", 422), ("E05-100", 422), ("E05-", 422)],
+)
+def test_partes_que_no_existen_se_rechazan(partes, escena, estado):
+    cliente, grabaciones, _ = partes
+
+    assert _subir(cliente, escena).status_code == estado
+    assert list((grabaciones / "partes").iterdir()) == []
+
+
+def test_una_parte_que_no_es_un_wav_de_16_bits_se_rechaza(partes):
+    cliente, grabaciones, _ = partes
+
+    respuesta = _subir(cliente, "E05-1", _wav_voz(ancho=1))
+
+    assert respuesta.status_code == 422
+    assert list((grabaciones / "partes").iterdir()) == []
+    assert [
+        ruta.name for ruta in grabaciones.iterdir() if ruta.name.startswith(".")
+    ] == []

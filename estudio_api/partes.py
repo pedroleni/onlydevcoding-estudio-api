@@ -100,6 +100,11 @@ def unir_partes(wavs: list[bytes]) -> bytes:
     return _escribir_wav(unida, frecuencia)
 
 
+def validar_parte(datos: bytes) -> None:
+    """Lanza ``ValueError`` si la parte no es un WAV de 16 bits que se pueda unir."""
+    _leer_wav(datos)
+
+
 def _leer_wav(datos: bytes) -> _Audio:
     try:
         with wave.open(io.BytesIO(datos)) as archivo:
