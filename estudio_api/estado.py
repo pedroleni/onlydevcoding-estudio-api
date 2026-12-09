@@ -155,6 +155,15 @@ def ruta_toma_voz(
     return ruta if _es_archivo(ruta) else None
 
 
+def ruta_parte_voz(config: Config, carpeta: Path | None, nombre: str) -> Path | None:
+    """Toma de una parte de una escena de voz (``grabaciones/partes/E07-2de3.wav``)."""
+    try:
+        ruta = _ruta_de_leccion(config, carpeta, "grabaciones", "partes", nombre)
+    except ValueError:
+        return None
+    return ruta if _es_archivo(ruta) else None
+
+
 def voz_grabada(config: Config, carpeta: Path | None, escena: str | None) -> bool:
     return ruta_toma_voz(config, carpeta, escena) is not None
 

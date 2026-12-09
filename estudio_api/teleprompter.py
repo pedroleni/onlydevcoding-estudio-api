@@ -8,7 +8,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from estudio_api.config import Config
-from estudio_api.estado import camara_grabada, ruta_toma_voz
+from estudio_api.estado import camara_grabada, ruta_parte_voz, ruta_toma_voz
 from estudio_api.lectura import (
     FPS_MAXIMOS,
     FPS_MINIMOS,
@@ -20,6 +20,7 @@ from estudio_api.lectura import (
     carpeta_de_trabajo,
     datos_curso,
 )
+from estudio_api.partes import nombre_parte, partes_de, textos_de_escena
 from estudio_api.rutas import ruta_segura
 from estudio_api.trabajos import Trabajo, ultimo_trabajo
 
@@ -31,6 +32,17 @@ class CueTeleprompter(BaseModel):
     pausa: float = Field(default=0, ge=0, le=30)
 
 
+class ParteTeleprompter(BaseModel):
+    """Parte de una escena de voz: los bloques ``[desde, hasta)`` que se graban juntos."""
+
+    numero: int
+    desde: int
+    hasta: int
+    grabada: bool
+    toma: str | None
+    version_toma: int | None
+
+
 class EscenaTeleprompter(BaseModel):
     id: str
     modo: Literal["voz", "camara"]
@@ -40,6 +52,7 @@ class EscenaTeleprompter(BaseModel):
     grabada: bool
     toma: str | None
     version_toma: int | None
+    partes: list[ParteTeleprompter] = Field(default_factory=list)
 
 
 class MontajeEscena(BaseModel):
@@ -200,19 +213,15 @@ def _escenas_teleprompter(
         modo = datos["modo"]
         toma: str | None = None
         version_toma: int | None = None
+        partes: list[ParteTeleprompter] = []
         if modo == "voz":
-            ruta = ruta_toma_voz(config, carpeta, identificador)
-            grabada = ruta is not None
-            if ruta is not None:
-                try:
-                    version_toma = ruta.stat().st_mtime_ns
-                    toma = _ruta_publica(config.cursos_dir, "cursos", ruta)
-                except OSError:
-                    grabada = False
-                    version_toma = None
-                except ValueError:
-                    grabada = False
-                    version_toma = None
+            entera = _toma_publica(
+                config, ruta_toma_voz(config, carpeta, identificador)
+            )
+            grabada = entera is not None
+            if entera is not None:
+                toma, version_toma = entera
+            partes = _partes_voz(config, carpeta, identificador, datos, entera)
         else:
             grabada = camara_grabada(
                 config,
@@ -230,9 +239,54 @@ def _escenas_teleprompter(
                 grabada=grabada,
                 toma=toma,
                 version_toma=version_toma,
+                partes=partes,
             )
         )
     return escenas
+
+
+def _toma_publica(config: Config, ruta: Path | None) -> tuple[str, int] | None:
+    """Ruta pública y versión (fecha) de una toma de voz, o None si no se puede leer."""
+    if ruta is None:
+        return None
+    try:
+        return _ruta_publica(config.cursos_dir, "cursos", ruta), ruta.stat().st_mtime_ns
+    except OSError, ValueError:
+        return None
+
+
+def _partes_voz(
+    config: Config,
+    carpeta: Path | None,
+    escena: str,
+    datos: dict[str, Any],
+    entera: tuple[str, int] | None,
+) -> list[ParteTeleprompter]:
+    rangos = partes_de(textos_de_escena(datos))
+    tomas = [
+        _toma_publica(
+            config,
+            ruta_parte_voz(config, carpeta, nombre_parte(escena, numero, len(rangos))),
+        )
+        for numero in range(1, len(rangos) + 1)
+    ]
+    # Grabada de un tirón y sin partes: la toma entera vale para todas. En cuanto se
+    # graba una parte, las demás hay que grabarlas también para poder unirlas.
+    if entera is not None and not any(tomas):
+        tomas = [entera] * len(rangos)
+    return [
+        ParteTeleprompter(
+            numero=numero,
+            desde=desde,
+            hasta=hasta,
+            grabada=toma is not None,
+            toma=toma[0] if toma else None,
+            version_toma=toma[1] if toma else None,
+        )
+        for numero, ((desde, hasta), toma) in enumerate(
+            zip(rangos, tomas, strict=True), start=1
+        )
+    ]
 
 
 def _fotogramas_no_negativos(
