@@ -296,3 +296,19 @@ def test_una_parte_que_no_es_un_wav_de_16_bits_se_rechaza(partes):
     assert [
         ruta.name for ruta in grabaciones.iterdir() if ruta.name.startswith(".")
     ] == []
+
+
+def test_una_parte_grande_se_acepta_como_una_toma(partes):
+    # Más de 256 KiB, el límite de las demás peticiones: 10 s a 16 kHz.
+    cliente, grabaciones, _ = partes
+    grande = io.BytesIO()
+    with wave.open(grande, "wb") as archivo:
+        archivo.setnchannels(1)
+        archivo.setsampwidth(2)
+        archivo.setframerate(16_000)
+        archivo.writeframes(bytes(2 * 16_000 * 10))
+
+    respuesta = _subir(cliente, "E05-1", grande.getvalue())
+
+    assert respuesta.status_code == 201
+    assert (grabaciones / "partes" / "E05-1de3.wav").stat().st_size > 256 * 1024
