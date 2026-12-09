@@ -10,6 +10,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from estudio_api.escritura import escribir_atomico
+from estudio_api.partes import partes_de, separar_id, textos_de_escena
 
 _BLOQUEO_ESCRITURA_GUION = threading.RLock()
 
@@ -51,7 +52,8 @@ def escribir_json_versionado(
 class CambioEscena(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    id: str = Field(pattern=r"^E[0-9]{2}$")
+    # ``E07`` o una parte suya, ``E07-2`` (solo sus frases).
+    id: str = Field(pattern=r"^E[0-9]{2}(-[0-9]{1,2})?$")
     cues: list[str] | None = None
     puntos: list[str] | None = None
 
@@ -218,14 +220,31 @@ def _aplicar_ganchos(
         gancho["texto"] = textos[gancho["id"]]
 
 
+def _frases_de_parte(
+    escena: dict[str, Any],
+    identificador: str,
+    parte: int | None,
+) -> dict[str, Any]:
+    """La escena, o solo las frases de una de sus partes (los mismos dicts del guion)."""
+    if parte is None:
+        return escena
+    rangos = partes_de(textos_de_escena(escena)) if escena.get("modo") == "voz" else []
+    if not 1 <= parte <= len(rangos):
+        raise ValueError(f"La parte {identificador} no existe")
+    desde, hasta = rangos[parte - 1]
+    return {"cues": escena["cues"][desde:hasta]}
+
+
 def aplicar_textos(guion: dict[str, Any], cambios: CambiosTextos) -> dict[str, Any]:
     resultado = copy.deepcopy(guion)
     for cambio in cambios.escenas:
-        escena = _escena_por_id(resultado, cambio.id)
+        base, parte = separar_id(cambio.id)
+        escena = _escena_por_id(resultado, base)
+        frases = _frases_de_parte(escena, cambio.id, parte)
         if cambio.cues is None and cambio.puntos is None:
             raise ValueError(f"La escena {cambio.id} no contiene textos para editar")
         if cambio.cues is not None:
-            _aplicar_cues(escena, cambio.id, cambio.cues)
+            _aplicar_cues(frases, cambio.id, cambio.cues)
         if cambio.puntos is not None:
             if escena.get("modo") != "camara":
                 raise ValueError(f"La escena {cambio.id} no tiene puntos editables")

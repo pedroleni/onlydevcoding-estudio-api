@@ -7,6 +7,7 @@ import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +16,14 @@ from starlette.concurrency import run_in_threadpool
 
 from estudio_api.config import Config
 from estudio_api.lectura import _ruta_publica, carpeta_de_trabajo, datos_curso
+from estudio_api.partes import (
+    nombre_parte,
+    partes_de,
+    separar_id,
+    textos_de_escena,
+    unir_partes,
+    validar_parte,
+)
 from estudio_api.rutas import ruta_segura
 
 TAMANO_MAXIMO_TOMA = 209_715_200
@@ -27,6 +36,8 @@ class TomaGuardada(BaseModel):
     ruta: str
     version: int
     bytes: int
+    # Al subir una parte: si con ella ya están todas y se han unido en ``E<NN>.wav``.
+    unida: bool = False
 
 
 class LeccionSinGuion(Exception):
@@ -50,6 +61,32 @@ class _DirectoriosToma:
     grabaciones: Path
     tomas: Path
     creados: tuple[Path, ...]
+    # Solo al subir una parte: ``grabaciones/partes`` y su historial.
+    partes: Path | None = None
+    tomas_partes: Path | None = None
+
+    def carpetas(self, *, parte: bool) -> tuple[Path, Path]:
+        """Dónde va la toma y dónde se guarda la anterior."""
+        if not parte:
+            return self.grabaciones, self.tomas
+        if self.partes is None or self.tomas_partes is None:
+            raise OSError("No se han preparado las carpetas de las partes")
+        return self.partes, self.tomas_partes
+
+
+@dataclass(frozen=True)
+class _Destino:
+    """Dónde se guarda una toma: la de la escena entera o la de una de sus partes."""
+
+    escena: str
+    parte: int | None
+    total_partes: int
+
+    @property
+    def nombre(self) -> str:
+        if self.parte is None:
+            return f"{self.escena}.wav"
+        return nombre_parte(self.escena, self.parte, self.total_partes)
 
 
 def _ahora_local() -> datetime:
@@ -74,7 +111,7 @@ def _carpeta_y_guion(
     return carpeta, datos_guion[2]
 
 
-def _validar_escena(guion: dict[str, Any], escena: str) -> None:
+def _validar_escena(guion: dict[str, Any], escena: str) -> dict[str, Any]:
     escenas = guion.get("escenas")
     if not isinstance(escenas, list):
         raise EscenaNoExiste
@@ -90,6 +127,18 @@ def _validar_escena(guion: dict[str, Any], escena: str) -> None:
         raise EscenaNoExiste
     if datos_escena.get("modo") != "voz":
         raise EscenaNoEsVoz
+    return datos_escena
+
+
+def _destino(guion: dict[str, Any], escena: str) -> _Destino:
+    base, parte = separar_id(escena)
+    datos_escena = _validar_escena(guion, base)
+    if parte is None:
+        return _Destino(base, None, 0)
+    total = len(partes_de(textos_de_escena(datos_escena)))
+    if not 1 <= parte <= total:
+        raise EscenaNoExiste
+    return _Destino(base, parte, total)
 
 
 def _ruta_literal_segura(raiz: Path, *partes: str) -> Path:
@@ -125,7 +174,22 @@ def _limpiar_temporales_antiguos(grabaciones: Path) -> None:
             continue
 
 
-def _preparar_directorios(config: Config, carpeta: Path) -> _DirectoriosToma:
+def _subdirectorio(padre: Path, nombre: str, creados: list[Path]) -> Path:
+    directorio = _ruta_literal_segura(padre, nombre)
+    if _crear_directorio(directorio):
+        creados.append(directorio)
+    directorio = _ruta_literal_segura(padre, nombre)
+    if not directorio.is_dir():
+        raise OSError(f"La carpeta {nombre} no es un directorio")
+    return directorio
+
+
+def _preparar_directorios(
+    config: Config,
+    carpeta: Path,
+    *,
+    con_partes: bool = False,
+) -> _DirectoriosToma:
     relativa = carpeta.resolve().relative_to(config.cursos_dir.resolve())
     carpeta = _ruta_literal_segura(config.cursos_dir, *relativa.parts)
     creados: list[Path] = []
@@ -149,8 +213,15 @@ def _preparar_directorios(config: Config, carpeta: Path) -> _DirectoriosToma:
         if not tomas.is_dir():
             raise OSError("La carpeta de tomas no es un directorio")
 
+        partes = tomas_partes = None
+        if con_partes:
+            partes = _subdirectorio(grabaciones, "partes", creados)
+            tomas_partes = _subdirectorio(partes, "tomas", creados)
+
         _limpiar_temporales_antiguos(grabaciones)
-        return _DirectoriosToma(grabaciones, tomas, tuple(creados))
+        return _DirectoriosToma(
+            grabaciones, tomas, tuple(creados), partes, tomas_partes
+        )
     except BaseException:
         _borrar_directorios_vacios(tuple(creados))
         raise
@@ -280,6 +351,48 @@ def _instalar_temporal(
         return destino.stat().st_mtime_ns
 
 
+def _comprobar_parte(temporal: Path) -> None:
+    """Una parte se lee entera antes de guardarla: si no se puede unir, no se acepta."""
+    try:
+        validar_parte(temporal.read_bytes())
+    except ValueError as error:
+        raise WavInvalido from error
+
+
+def _unir_si_completa(destino: _Destino, directorios: _DirectoriosToma) -> bool:
+    """Si ya están todas las partes, las une en ``grabaciones/E<NN>.wav``."""
+    carpeta_partes, _ = directorios.carpetas(parte=True)
+    rutas = [
+        _ruta_literal_segura(
+            carpeta_partes, nombre_parte(destino.escena, numero, destino.total_partes)
+        )
+        for numero in range(1, destino.total_partes + 1)
+    ]
+    if not all(ruta.is_file() for ruta in rutas):
+        return False
+    try:
+        unida = unir_partes([ruta.read_bytes() for ruta in rutas])
+    except ValueError as error:
+        raise WavInvalido from error
+    descriptor, nombre_temporal = tempfile.mkstemp(
+        ".wav.tmp", ".", directorios.grabaciones
+    )
+    temporal: Path | None = Path(nombre_temporal)
+    try:
+        _escribir_trozo(descriptor, unida)
+        _sincronizar_y_cerrar(descriptor)
+        descriptor = None
+        _instalar_temporal(
+            temporal,
+            _ruta_literal_segura(directorios.grabaciones, f"{destino.escena}.wav"),
+            directorios.tomas,
+        )
+        temporal = None
+    finally:
+        _cerrar_y_borrar_temporal(descriptor, temporal)
+    return True
+
+
 async def guardar_toma(
     config: Config,
     curso: str,
@@ -288,28 +401,40 @@ async def guardar_toma(
     cuerpo: AsyncIterator[bytes],
     longitud: int,
 ) -> TomaGuardada:
+    """Guarda la toma de una escena de voz (``E07``) o de una de sus partes (``E07-2``)."""
     if not 0 <= longitud <= TAMANO_MAXIMO_TOMA:
         raise WavInvalido
     carpeta, guion = _carpeta_y_guion(config, curso, numero)
-    _validar_escena(guion, escena)
-    directorios = await run_in_threadpool(_preparar_directorios, config, carpeta)
+    destino = _destino(guion, escena)
+    es_parte = destino.parte is not None
+    directorios = await run_in_threadpool(
+        partial(_preparar_directorios, config, carpeta, con_partes=es_parte)
+    )
     grabaciones = directorios.grabaciones
-    destino = _ruta_literal_segura(grabaciones, f"{escena}.wav")
-    ruta_publica = _ruta_publica(config.cursos_dir, "cursos", destino)
+    carpeta_destino, historial = directorios.carpetas(parte=es_parte)
+    ruta_destino = _ruta_literal_segura(carpeta_destino, destino.nombre)
+    ruta_publica = _ruta_publica(config.cursos_dir, "cursos", ruta_destino)
     temporal: Path | None = None
     try:
         temporal, total = await _escribir_temporal(grabaciones, cuerpo, longitud)
+        if es_parte:
+            await run_in_threadpool(_comprobar_parte, temporal)
         version = await run_in_threadpool(
             _instalar_temporal,
             temporal,
-            destino,
-            directorios.tomas,
+            ruta_destino,
+            historial,
+        )
+        temporal = None
+        unida = es_parte and await run_in_threadpool(
+            _unir_si_completa, destino, directorios
         )
         return TomaGuardada(
             escena=escena,
             ruta=ruta_publica,
             version=version,
             bytes=total,
+            unida=unida,
         )
     except BaseException:
         if temporal is not None:
@@ -320,6 +445,3 @@ async def guardar_toma(
             directorios.creados,
         )
         raise
-    finally:
-        if temporal is not None:
-            await run_in_threadpool(temporal.unlink, True)

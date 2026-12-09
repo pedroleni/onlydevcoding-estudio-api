@@ -93,6 +93,7 @@ def test_primera_toma_crea_wav_y_directorio_de_tomas_vacio(tomas):
         "ruta": "cursos/REACT/04-importar-y-exportar/grabaciones/E04.wav",
         "version": destino.stat().st_mtime_ns,
         "bytes": len(cuerpo),
+        "unida": False,
     }
 
 

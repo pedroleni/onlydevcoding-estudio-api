@@ -23,7 +23,7 @@ LIMITES_POR_RUTA: list[tuple[str, re.Pattern[str], int, int, str]] = [
         "PUT",
         re.compile(
             r"^/api/cursos/[a-z0-9-]{1,40}/lecciones/"
-            r"[1-9][0-9]{0,2}/grabaciones/E[0-9]{2}$"
+            r"[1-9][0-9]{0,2}/grabaciones/E[0-9]{2}(-[0-9]{1,2})?$"
         ),
         209_715_200,
         9,
