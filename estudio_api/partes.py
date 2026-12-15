@@ -19,9 +19,12 @@ MINIMO_PALABRAS_PARTE = 20
 PATRON_PARTE = re.compile(r"^(E\d{2})-(\d{1,2})$")
 
 # Unión: la voz se busca en ventanas de 20 ms; un tramo cuenta si dura 160 ms o más
-# (el clic de la tecla al parar no llega).
+# (el clic de la tecla al parar no llega). Entre sílabas la voz cae un instante bajo el
+# umbral: los cortes de hasta 240 ms no parten el tramo. Si no, un final dicho deprisa
+# («…y cincuenta y tres») no sumaba 160 ms seguidos y se recortaba.
 _VENTANA = 0.02
 _TRAMO_MINIMO = 0.16
+_CORTE_ENTRE_SILABAS = 0.24
 _UMBRAL_MINIMO = 200
 _VECES_RUIDO = 4
 _ANTES_DE_LA_VOZ = 0.3
@@ -161,11 +164,12 @@ def _tramo_de_voz(muestras: array, frecuencia: int) -> tuple[int, int] | None:
         return None
     ruido = sorted(energias)[len(energias) // 10]
     umbral = max(_UMBRAL_MINIMO, ruido * _VECES_RUIDO)
+    voz = _sin_cortes_entre_silabas([energia > umbral for energia in energias])
     minimo = math.ceil(_TRAMO_MINIMO / _VENTANA)
     tramos: list[tuple[int, int]] = []
     inicio: int | None = None
-    for indice, energia in enumerate([*energias, 0.0]):
-        if energia > umbral:
+    for indice, hay_voz in enumerate([*voz, False]):
+        if hay_voz:
             inicio = indice if inicio is None else inicio
             continue
         if inicio is not None and indice - inicio >= minimo:
@@ -174,6 +178,20 @@ def _tramo_de_voz(muestras: array, frecuencia: int) -> tuple[int, int] | None:
     if not tramos:
         return None
     return tramos[0][0] * ventana, min(len(muestras), tramos[-1][1] * ventana)
+
+
+def _sin_cortes_entre_silabas(voz: list[bool]) -> list[bool]:
+    """Rellena los cortes cortos entre dos ventanas con voz (ver ``_CORTE_ENTRE_SILABAS``)."""
+    maximo = round(_CORTE_ENTRE_SILABAS / _VENTANA)
+    rellena = list(voz)
+    anterior: int | None = None
+    for indice, hay_voz in enumerate(voz):
+        if not hay_voz:
+            continue
+        if anterior is not None and indice - anterior - 1 <= maximo:
+            rellena[anterior + 1 : indice] = [True] * (indice - anterior - 1)
+        anterior = indice
+    return rellena
 
 
 def _recortar(
