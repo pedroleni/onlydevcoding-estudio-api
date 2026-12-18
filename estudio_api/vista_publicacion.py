@@ -10,7 +10,7 @@ from estudio_api.config import Config
 from estudio_api.decisiones import estados, portadas_elegidas
 from estudio_api.estado import REDES
 from estudio_api.lectura import carpeta_leccion, leer_leccion
-from estudio_api.modelos import EstadoRed, Pieza
+from estudio_api.modelos import EstadoRed, Pieza, es_pieza_leccion
 from estudio_api.publicacion import (
     LecturaPublicacion,
     PiezaPublicacion,
@@ -63,7 +63,7 @@ class _ContextoPieza:
 
 
 def _tipo_pieza(identificador: str) -> TipoPieza:
-    if identificador == "leccion":
+    if es_pieza_leccion(identificador):
         return "leccion"
     if identificador.startswith("reel-salida"):
         return "reel"
@@ -144,6 +144,36 @@ def _construir_pieza(
     )
 
 
+def _emparejar_con_json(
+    config: Config,
+    carpeta: Path | None,
+    piezas_disco: list[Pieza],
+    piezas_json: Mapping[str, PiezaPublicacion],
+) -> dict[str, Pieza]:
+    """Piezas del disco con el id que les da publicacion.json según su vídeo.
+
+    El disco numera los reels por orden alfabético de archivo, y ese orden no tiene
+    por qué coincidir con el del JSON. Si una pieza del JSON apunta al vídeo de una
+    pieza del disco, manda el id del JSON; el resto conserva su id del disco.
+    """
+    id_por_video = {
+        ruta: identificador
+        for identificador, datos in piezas_json.items()
+        if (ruta := _ruta_json(config, carpeta, datos.video)) is not None
+    }
+    emparejadas: dict[str, Pieza] = {}
+    sueltas: list[Pieza] = []
+    for pieza in piezas_disco:
+        identificador = id_por_video.get(pieza.video) if pieza.video else None
+        if identificador is None or identificador in emparejadas:
+            sueltas.append(pieza)
+        else:
+            emparejadas[identificador] = pieza
+    for pieza in sueltas:
+        emparejadas.setdefault(pieza.id, pieza)
+    return emparejadas
+
+
 def construir_vista_publicacion(
     config: Config,
     curso: str,
@@ -157,8 +187,8 @@ def construir_vista_publicacion(
     carpeta = carpeta_leccion(config, curso, numero)
     lectura: LecturaPublicacion = leer_publicacion(config, carpeta)
     publicacion = lectura.publicacion
-    piezas_disco = {pieza.id: pieza for pieza in leccion.piezas}
     piezas_json = publicacion.piezas if publicacion is not None else {}
+    piezas_disco = _emparejar_con_json(config, carpeta, leccion.piezas, piezas_json)
     identificadores = sorted(set(piezas_disco) | set(piezas_json), key=clave_pieza)
     elegidas = portadas_elegidas(bd, curso, numero)
     estados_guardados = estados(bd, curso, numero)

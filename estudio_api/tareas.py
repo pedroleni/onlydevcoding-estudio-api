@@ -6,11 +6,12 @@ from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from estudio_api.modelos import PATRON_ID_PIEZA
+
 _PATRON_FECHA = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _PATRON_HORA = re.compile(r"([01][0-9]|2[0-3]):[0-5][0-9]")
 _PATRON_CURSO = re.compile(r"[a-z0-9-]{1,40}")
 _PATRON_TIPO = re.compile(r"[a-z0-9-]{1,30}")
-_PATRON_PIEZA = re.compile(r"(leccion|reel-salida(-[1-9][0-9]*)?|short-[1-9][0-9]*)")
 
 ColorTarea = Literal[
     "#299BC6",
@@ -45,7 +46,7 @@ class EnlaceTarea(_ModeloEstricto):
     @field_validator("pieza")
     @classmethod
     def validar_pieza(cls, valor: str | None) -> str | None:
-        if valor is not None and _PATRON_PIEZA.fullmatch(valor) is None:
+        if valor is not None and PATRON_ID_PIEZA.fullmatch(valor) is None:
             raise ValueError("La pieza no es válida")
         return valor
 

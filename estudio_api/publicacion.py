@@ -9,14 +9,12 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 from estudio_api.config import Config
 from estudio_api.lectura import _leer_json, _ruta_publica
 from estudio_api.medios import TIPOS_MEDIO
+from estudio_api.modelos import PATRON_ID_PIEZA, numero_de_parte
 from estudio_api.rutas import ruta_segura
 
 Red = Literal["youtube", "instagram", "tiktok", "linkedin"]
 
 ERROR_LECTURA = "No se ha podido leer publicacion.json"
-PATRON_ID_PIEZA = re.compile(
-    r"^(leccion|reel-salida(-[1-9][0-9]*)?|short-[1-9][0-9]*)$"
-)
 MAX_LINEAS = 30
 MAX_CARACTERES_LINEA = 300
 
@@ -34,7 +32,9 @@ class _CamposTextosRed(BaseModel):
 
 
 class TextosRed(_CamposTextosRed):
+    # Ni el vídeo ni el id de YouTube se editan desde la app: se conservan al guardar.
     video: str | None = None
+    id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{11}$")
 
 
 class TextosRedEditables(_CamposTextosRed):
@@ -73,6 +73,8 @@ class Publicacion(BaseModel):
                 raise ValueError(f"El id de pieza no es válido: {identificador}")
             for red, textos in pieza.redes.items():
                 validar_textos(red, textos)
+                if textos.id is not None and red != "youtube":
+                    raise ValueError(f"Solo YouTube lleva id de vídeo: {identificador}")
 
         _validar_lineas("despues_de_publicar", self.despues_de_publicar)
         _validar_sin_saltos("despues_de_publicar", self.despues_de_publicar)
@@ -168,8 +170,8 @@ def ruta_escritura_segura(publicar: Path, nombre: str) -> Path | None:
 
 
 def clave_pieza(identificador: str) -> tuple[int, int]:
-    if identificador == "leccion":
-        return (0, 0)
+    if (parte := numero_de_parte(identificador)) is not None:
+        return (0, parte)
     if identificador == "reel-salida":
         return (1, 0)
     if coincidencia := re.fullmatch(r"reel-salida-([1-9][0-9]*)", identificador):
