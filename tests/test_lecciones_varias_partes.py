@@ -65,18 +65,27 @@ def test_la_vista_lee_las_dos_partes_y_el_id_de_youtube(cliente, cfg):
     assert parte_2["tipo"] == "leccion"
     assert parte_2["video"].endswith("/curso-react-04-ejemplo-parte-2.mp4")
     assert parte_2["redes"][0]["textos"]["id"] == "ZYX-wvu_987"
+    # Las miniaturas del disco son de la parte 1 aunque el primer .mp4 por orden
+    # alfabético sea el de la parte 2 («-» va antes que «.»).
+    leccion = _pieza(vista, "leccion")
+    assert leccion["video"].endswith("/curso-react-04-ejemplo.mp4")
+    assert any(p.endswith("/miniatura-A-ejemplo.jpg") for p in leccion["portadas"])
+    assert parte_2["portadas"] == []
 
 
 @pytest.mark.parametrize(
-    "redes",
+    ("redes", "motivo"),
     [
-        {"youtube": {"id": "corto"}},
-        {"youtube": {"id": "abcDEF12345/"}},
-        {"instagram": {"texto": "Texto ficticio", "id": "abcDEF12345"}},
+        ({"youtube": {"id": "corto"}}, "should match pattern"),
+        ({"youtube": {"id": "abcDEF12345/"}}, "should match pattern"),
+        (
+            {"instagram": {"texto": "Texto ficticio", "id": "abcDEF12345"}},
+            "Solo YouTube lleva id de vídeo",
+        ),
     ],
 )
-def test_un_id_mal_formado_o_fuera_de_youtube_no_se_admite(redes):
-    with pytest.raises(ValidationError):
+def test_un_id_mal_formado_o_fuera_de_youtube_no_se_admite(redes, motivo):
+    with pytest.raises(ValidationError, match=motivo):
         Publicacion.model_validate(
             {"version": 1, "piezas": {"leccion": {"redes": redes}}}
         )
@@ -84,7 +93,7 @@ def test_un_id_mal_formado_o_fuera_de_youtube_no_se_admite(redes):
 
 @pytest.mark.parametrize("pieza", ["leccion-parte-1", "leccion-parte-0", "leccion-2"])
 def test_solo_se_admiten_partes_desde_la_2(pieza):
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError, match="El id de pieza no es válido"):
         Publicacion.model_validate({"version": 1, "piezas": {pieza: {}}})
 
 

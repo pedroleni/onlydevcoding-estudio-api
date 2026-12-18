@@ -150,11 +150,15 @@ def _emparejar_con_json(
     piezas_disco: list[Pieza],
     piezas_json: Mapping[str, PiezaPublicacion],
 ) -> dict[str, Pieza]:
-    """Piezas del disco con el id que les da publicacion.json según su vídeo.
+    """Reels y shorts del disco con el id que les da publicacion.json según su vídeo.
 
     El disco numera los reels por orden alfabético de archivo, y ese orden no tiene
-    por qué coincidir con el del JSON. Si una pieza del JSON apunta al vídeo de una
-    pieza del disco, manda el id del JSON; el resto conserva su id del disco.
+    por qué coincidir con el del JSON. Si una pieza del JSON apunta al vídeo de un
+    reel o short del disco, manda el id del JSON. La pieza «leccion» del disco no se
+    empareja: su vídeo es el primero por orden alfabético, que puede ser el de otra
+    parte, y sus miniaturas son siempre de la parte 1. El resto conserva su id del
+    disco, salvo que ese id ya lo tenga otra pieza emparejada: entonces se queda fuera
+    de la vista, porque mezclarlas uniría los textos de un vídeo con otro.
     """
     id_por_video = {
         ruta: identificador
@@ -164,7 +168,8 @@ def _emparejar_con_json(
     emparejadas: dict[str, Pieza] = {}
     sueltas: list[Pieza] = []
     for pieza in piezas_disco:
-        identificador = id_por_video.get(pieza.video) if pieza.video else None
+        emparejable = pieza.video is not None and not es_pieza_leccion(pieza.id)
+        identificador = id_por_video.get(pieza.video) if emparejable else None
         if identificador is None or identificador in emparejadas:
             sueltas.append(pieza)
         else:
