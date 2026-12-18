@@ -170,6 +170,7 @@ def _aplicar_cambio_textos(
         {
             **textos.model_dump(mode="json"),
             "video": textos_anteriores.video if textos_anteriores is not None else None,
+            "id": textos_anteriores.id if textos_anteriores is not None else None,
         }
     )
     if textos_red_vacios(nuevos_textos):

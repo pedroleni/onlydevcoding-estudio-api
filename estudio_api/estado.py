@@ -7,7 +7,7 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 from estudio_api.config import Config
-from estudio_api.modelos import Avance, EstadoLeccion, EstadoRed
+from estudio_api.modelos import Avance, EstadoLeccion, EstadoRed, es_pieza_leccion
 from estudio_api.previas import PATRON_PREVIA
 from estudio_api.rutas import ruta_segura
 
@@ -95,8 +95,8 @@ def avance_por_grupo(
     previstas = _piezas_previstas(publicacion, estados)
     grupos: dict[str, dict[str, Avance]] = {}
     for grupo, es_del_grupo in (
-        ("leccion", lambda pieza: pieza == "leccion"),
-        ("cortos", lambda pieza: pieza != "leccion"),
+        ("leccion", es_pieza_leccion),
+        ("cortos", lambda pieza: not es_pieza_leccion(pieza)),
     ):
         grupos[grupo] = {}
         for red, pares in previstas.items():

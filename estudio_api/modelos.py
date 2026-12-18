@@ -1,3 +1,4 @@
+import re
 from datetime import datetime
 from typing import Literal, Self
 from urllib.parse import urlsplit
@@ -20,6 +21,28 @@ HOSTS_PUBLICACION = frozenset(
         "www.linkedin.com",
     }
 )
+
+
+# Una lección larga se publica en partes: «leccion» es la parte 1 y las demás son
+# «leccion-parte-N» desde la 2. Luego van los reels de salida y los shorts.
+PATRON_ID_PIEZA = re.compile(
+    r"^(leccion(-parte-([2-9]|[1-9][0-9]+))?|reel-salida(-[1-9][0-9]*)?|short-[1-9][0-9]*)$"
+)
+# Solo distingue lección de reel o short: los ids ya llegan validados con
+# PATRON_ID_PIEZA, que es quien rechaza «leccion-parte-1».
+_PATRON_PARTE_LECCION = re.compile(r"leccion(?:-parte-([1-9][0-9]*))?")
+
+
+def numero_de_parte(identificador: str) -> int | None:
+    """Número de parte de una pieza de lección (1 para «leccion»); None si no lo es."""
+    coincidencia = _PATRON_PARTE_LECCION.fullmatch(identificador)
+    if coincidencia is None:
+        return None
+    return int(coincidencia.group(1) or 1)
+
+
+def es_pieza_leccion(identificador: str) -> bool:
+    return numero_de_parte(identificador) is not None
 
 
 class EstadoRed(BaseModel):
